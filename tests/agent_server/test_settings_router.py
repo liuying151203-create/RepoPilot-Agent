@@ -92,6 +92,17 @@ def test_get_agent_settings_schema():
     assert "condenser" in section_keys
     assert "verification" in section_keys
 
+    general_section = next(
+        section for section in body["sections"] if section["key"] == "general"
+    )
+    agent_field = next(
+        field for field in general_section["fields"] if field["key"] == "agent"
+    )
+    assert {choice["value"] for choice in agent_field["choices"]} == {
+        "CodeActAgent",
+        "MinimalAgent",
+    }
+
     verification_section = next(
         section for section in body["sections"] if section["key"] == "verification"
     )
@@ -146,6 +157,26 @@ def test_get_settings_returns_default_settings(client_with_settings):
     assert body["agent_settings"]["schema_version"] == AGENT_SETTINGS_SCHEMA_VERSION
     assert body["llm_api_key_is_set"] is False
     assert body["active_profile"] is None
+
+
+def test_patch_settings_persists_minimal_agent_selection(
+    client_with_settings,
+    temp_persistence_dir,
+):
+    response = client_with_settings.patch(
+        "/api/settings",
+        json={"agent_settings_diff": {"agent": "MinimalAgent"}},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["agent_settings"]["agent"] == "MinimalAgent"
+
+    reloaded = client_with_settings.get("/api/settings")
+    assert reloaded.status_code == 200
+    assert reloaded.json()["agent_settings"]["agent"] == "MinimalAgent"
+
+    on_disk = json.loads((temp_persistence_dir / "settings.json").read_text())
+    assert on_disk["agent_settings"]["agent"] == "MinimalAgent"
 
 
 def test_get_settings_migrates_legacy_openhands_settings_and_resaves_current(

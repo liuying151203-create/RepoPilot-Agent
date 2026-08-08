@@ -794,6 +794,32 @@ def test_llm_create_agent_uses_settings_llm_and_tools() -> None:
     assert agent.tools == tools
 
 
+def test_create_agent_resolves_registered_minimal_agent() -> None:
+    settings = OpenHandsAgentSettings(
+        agent="MinimalAgent",
+        llm=LLM(model="test-model"),
+    )
+
+    agent = settings.create_agent()
+
+    from openhands.sdk import MinimalAgent
+
+    assert isinstance(agent, MinimalAgent)
+    assert agent.kind == "MinimalAgent"
+    assert agent.system_prompt is not None
+    assert "concise software engineering agent" in agent.system_prompt
+
+
+def test_create_agent_rejects_unregistered_agent_names() -> None:
+    settings = OpenHandsAgentSettings(
+        agent="CustomAgent",
+        llm=LLM(model="test-model"),
+    )
+
+    with pytest.raises(ValueError, match="Unknown agent type 'CustomAgent'"):
+        settings.create_agent()
+
+
 def test_llm_create_agent_defaults_tool_concurrency_limit_to_one() -> None:
     agent = OpenHandsAgentSettings(llm=LLM(model="test-model")).create_agent()
     assert agent.tool_concurrency_limit == 1

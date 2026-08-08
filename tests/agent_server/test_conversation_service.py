@@ -219,6 +219,23 @@ async def test_start_conversation_registers_and_injects_client_tools(
     assert "srv_show_dialog" in list_registered_tools()
 
 
+def test_start_request_builds_minimal_agent_from_settings(tmp_path) -> None:
+    from openhands.sdk import MinimalAgent
+
+    request = StartConversationRequest(
+        agent_settings={
+            "agent_kind": "openhands",
+            "agent": "MinimalAgent",
+            "llm": {"model": "test-model"},
+            "tools": [],
+        },
+        workspace=LocalWorkspace(working_dir=tmp_path),
+    )
+
+    assert isinstance(request.agent, MinimalAgent)
+    assert request.agent.model_dump()["kind"] == "MinimalAgent"
+
+
 @pytest.mark.asyncio
 async def test_start_conversation_decrypts_encrypted_agent_settings_mcp_env(
     conversation_service, tmp_path
