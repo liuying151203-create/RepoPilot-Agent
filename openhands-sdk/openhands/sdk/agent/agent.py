@@ -13,6 +13,7 @@ import openhands.sdk.security.risk as risk
 from openhands.sdk.agent.base import AgentBase
 from openhands.sdk.agent.critic_mixin import CriticMixin
 from openhands.sdk.agent.parallel_executor import ParallelToolExecutor
+from openhands.sdk.agent.registry import register_agent_type
 from openhands.sdk.agent.response_dispatch import (
     LLMResponseType,
     ResponseDispatchMixin,
@@ -351,6 +352,7 @@ class _ActionBatch:
             mark_finished()
 
 
+@register_agent_type("CodeActAgent", label="OpenHands CodeAct Agent")
 class Agent(CriticMixin, ResponseDispatchMixin, AgentBase):
     """Main agent implementation for OpenHands.
 

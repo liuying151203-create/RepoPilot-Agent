@@ -24,6 +24,7 @@ from pydantic import (
 from openhands.sdk.agent.acp_agent import ACPAgent as ACPAgent
 from openhands.sdk.agent.agent import Agent as Agent
 from openhands.sdk.agent.base import AgentBase
+from openhands.sdk.agent.minimal_agent import MinimalAgent as MinimalAgent
 from openhands.sdk.conversation.types import (
     ConversationObservabilityMetadata,
     ConversationObservabilitySpanName,
@@ -51,10 +52,12 @@ from openhands.sdk.workspace import LocalWorkspace
 # ---------------------------------------------------------------------------
 
 ACPEnabledAgent = Annotated[
-    Annotated[Agent, Tag("Agent")] | Annotated[ACPAgent, Tag("ACPAgent")],
+    Annotated[Agent, Tag("Agent")]
+    | Annotated[MinimalAgent, Tag("MinimalAgent")]
+    | Annotated[ACPAgent, Tag("ACPAgent")],
     Discriminator(kind_of),
 ]
-"""Discriminated union: either a regular Agent or an ACP-capable Agent."""
+"""Discriminated union of the built-in conversation Agent implementations."""
 
 
 # ---------------------------------------------------------------------------

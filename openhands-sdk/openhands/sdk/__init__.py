@@ -5,6 +5,11 @@ from importlib.metadata import PackageNotFoundError, version
 from openhands.sdk.agent import (
     Agent,
     AgentBase,
+    AgentType,
+    MinimalAgent,
+    list_agent_types,
+    register_agent_type,
+    resolve_agent_type,
 )
 from openhands.sdk.banner import _print_banner
 from openhands.sdk.context import AgentContext, load_memory
@@ -138,6 +143,11 @@ __all__ = [
     "ToolDefinition",
     "AgentBase",
     "Agent",
+    "AgentType",
+    "MinimalAgent",
+    "list_agent_types",
+    "register_agent_type",
+    "resolve_agent_type",
     "Action",
     "Observation",
     "MCPClient",

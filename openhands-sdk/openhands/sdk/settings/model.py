@@ -1173,7 +1173,10 @@ class OpenHandsAgentSettings(AgentSettingsBase):
     )
     agent: str = Field(
         default="CodeActAgent",
-        description="Agent class to use.",
+        description=(
+            "Agent implementation to use. 'CodeActAgent' selects the standard "
+            "OpenHands decision loop; 'MinimalAgent' selects the compact test loop."
+        ),
         json_schema_extra={
             SETTINGS_METADATA_KEY: SettingsFieldMetadata(
                 label="Agent",
@@ -1317,7 +1320,7 @@ class OpenHandsAgentSettings(AgentSettingsBase):
             )
             agent = settings.create_agent()
         """
-        from openhands.sdk.agent import Agent
+        from openhands.sdk.agent import resolve_agent_type
         from openhands.sdk.llm.auth.openai import create_subscription_llm_from_config
         from openhands.sdk.tool.builtins import BUILT_IN_TOOLS, SwitchLLMTool
         from openhands.sdk.tool.defaults import default_tool_specs
@@ -1336,7 +1339,8 @@ class OpenHandsAgentSettings(AgentSettingsBase):
 
         llm = create_subscription_llm_from_config(self.llm)
         condenser = None if llm.is_subscription else self.build_condenser(llm)
-        return Agent(
+        agent_class = resolve_agent_type(self.agent)
+        return agent_class(
             llm=llm,
             tools=tools,
             mcp_config=self.mcp_config,
@@ -2021,6 +2025,18 @@ def export_agent_settings_schema() -> SettingsSchema:
 
     _merge(llm_schema, default_variant="openhands")
     _merge(acp_schema, default_variant="acp")
+
+    # Agent implementations are extensible Python classes, so their UI choices
+    # come from the runtime registry rather than a closed Literal annotation.
+    from openhands.sdk.agent import list_agent_types
+
+    agent_choices = [
+        SettingsChoice(value=item.name, label=item.label) for item in list_agent_types()
+    ]
+    for section in merged_sections:
+        for field in section.fields:
+            if field.key == "agent":
+                field.choices = agent_choices
 
     return SettingsSchema(model_name="AgentSettings", sections=merged_sections)
 
