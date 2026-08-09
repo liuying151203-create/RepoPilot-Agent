@@ -1174,12 +1174,12 @@ class OpenHandsAgentSettings(AgentSettingsBase):
     agent: str = Field(
         default="CodeActAgent",
         description=(
-            "Agent implementation to use. 'CodeActAgent' selects the standard "
-            "OpenHands decision loop; 'MinimalAgent' selects the compact test loop."
+            "Agent implementation to use. 'CodeActAgent' selects the "
+            "standard decision loop; 'MinimalAgent' selects the compact test loop."
         ),
         json_schema_extra={
             SETTINGS_METADATA_KEY: SettingsFieldMetadata(
-                label="Agent",
+                label="Agent implementation",
                 prominence=SettingProminence.MAJOR,
                 variant="openhands",
             ).model_dump()

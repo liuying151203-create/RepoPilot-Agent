@@ -306,6 +306,15 @@ class _ConversationInfoBase(BaseModel):
             "and before the conversation has started a session."
         ),
     )
+    agent_implementation: str | None = Field(
+        default=None,
+        description=(
+            "Persisted registry name of the concrete OpenHands agent "
+            "implementation running this conversation, such as ``CodeActAgent`` "
+            "or ``MinimalAgent``. ``None`` for ACP agents and unregistered "
+            "agent implementations."
+        ),
+    )
     launched_agent_profile: LaunchedAgentProfile | None = Field(
         default=None,
         description=(

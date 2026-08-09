@@ -664,6 +664,7 @@ class TestConversationServiceStartFromProfile:
         assert stored.launched_agent_profile.revision == 5
         # The resolved agent (not None) must be present
         assert stored.agent is not None
+        assert info.agent_implementation == "CodeActAgent"
 
     @pytest.mark.asyncio
     async def test_profile_not_found_propagates(self, tmp_path):

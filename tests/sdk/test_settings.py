@@ -74,6 +74,7 @@ def test_llm_agent_settings_export_schema_groups_sections() -> None:
         "mcp_config",
     }
     assert general_fields["agent"].default == "CodeActAgent"
+    assert general_fields["agent"].label == "Agent implementation"
     assert general_fields["agent"].prominence is SettingProminence.MAJOR
     assert general_fields["tools"].value_type == "array"
     # None = "server default toolset" (materialized by create_agent, #3978).

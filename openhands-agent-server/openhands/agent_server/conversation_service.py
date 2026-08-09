@@ -47,7 +47,7 @@ from openhands.agent_server.telemetry import (
 from openhands.agent_server.telemetry.sanitizer import model_family, safe_token
 from openhands.agent_server.utils import safe_rmtree, utc_now
 from openhands.sdk import LLM, AgentContext, Event, Message
-from openhands.sdk.agent import ACPAgent
+from openhands.sdk.agent import ACPAgent, list_agent_types
 from openhands.sdk.agent.acp_file_credentials import CODEX_AUTH_SECRET_NAME
 from openhands.sdk.agent.base import AgentBase
 from openhands.sdk.conversation.impl.local_conversation import LocalConversation
@@ -457,6 +457,14 @@ def _compose_conversation_info(
     supports_runtime_model_switch = bool(
         agent_state.get("acp_supports_runtime_model_switch", False)
     )
+    agent_implementation = next(
+        (
+            agent_type.name
+            for agent_type in list_agent_types()
+            if type(agent) is agent_type.agent_class
+        ),
+        None,
+    )
     return ConversationInfo(
         **state.model_dump(mode="json"),
         title=stored.title,
@@ -470,6 +478,7 @@ def _compose_conversation_info(
         current_model_id=current_model_id,
         available_models=available_models,
         supports_runtime_model_switch=supports_runtime_model_switch,
+        agent_implementation=agent_implementation,
         client_tools=stored.client_tools,
         launched_agent_profile=stored.launched_agent_profile,
     )
