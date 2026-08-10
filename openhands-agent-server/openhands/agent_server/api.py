@@ -57,6 +57,9 @@ from openhands.agent_server.openai.router import (
 )
 from openhands.agent_server.plugins_router import plugins_router
 from openhands.agent_server.profiles_router import profiles_router
+from openhands.agent_server.repository_intelligence.router import (
+    repository_intelligence_router,
+)
 from openhands.agent_server.server_details_router import (
     get_server_info,
     mark_initialization_complete,
@@ -442,6 +445,7 @@ def _add_api_routes(app: FastAPI) -> None:
     api_router.include_router(llm_router)
     api_router.include_router(mcp_router)
     api_router.include_router(settings_router)
+    api_router.include_router(repository_intelligence_router)
     api_router.include_router(workspaces_router)
     api_router.include_router(profiles_router)
     api_router.include_router(agent_profiles_router)

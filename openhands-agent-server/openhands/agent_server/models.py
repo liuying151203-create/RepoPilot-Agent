@@ -311,7 +311,8 @@ class _ConversationInfoBase(BaseModel):
         description=(
             "Persisted registry name of the concrete OpenHands agent "
             "implementation running this conversation, such as ``CodeActAgent`` "
-            "or ``MinimalAgent``. ``None`` for ACP agents and unregistered "
+            "``MinimalAgent``, or ``RepoPilotAgent``. ``None`` for ACP agents "
+            "and unregistered "
             "agent implementations."
         ),
     )

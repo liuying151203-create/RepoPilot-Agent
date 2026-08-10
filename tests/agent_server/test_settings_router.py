@@ -101,6 +101,7 @@ def test_get_agent_settings_schema():
     assert {choice["value"] for choice in agent_field["choices"]} == {
         "CodeActAgent",
         "MinimalAgent",
+        "RepoPilotAgent",
     }
 
     verification_section = next(

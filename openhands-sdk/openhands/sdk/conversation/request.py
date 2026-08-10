@@ -25,6 +25,7 @@ from openhands.sdk.agent.acp_agent import ACPAgent as ACPAgent
 from openhands.sdk.agent.agent import Agent as Agent
 from openhands.sdk.agent.base import AgentBase
 from openhands.sdk.agent.minimal_agent import MinimalAgent as MinimalAgent
+from openhands.sdk.agent.repopilot_agent import RepoPilotAgent as RepoPilotAgent
 from openhands.sdk.conversation.types import (
     ConversationObservabilityMetadata,
     ConversationObservabilitySpanName,
@@ -54,6 +55,7 @@ from openhands.sdk.workspace import LocalWorkspace
 ACPEnabledAgent = Annotated[
     Annotated[Agent, Tag("Agent")]
     | Annotated[MinimalAgent, Tag("MinimalAgent")]
+    | Annotated[RepoPilotAgent, Tag("RepoPilotAgent")]
     | Annotated[ACPAgent, Tag("ACPAgent")],
     Discriminator(kind_of),
 ]

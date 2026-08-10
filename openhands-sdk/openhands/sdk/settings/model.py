@@ -1175,7 +1175,8 @@ class OpenHandsAgentSettings(AgentSettingsBase):
         default="CodeActAgent",
         description=(
             "Agent implementation to use. 'CodeActAgent' selects the "
-            "standard decision loop; 'MinimalAgent' selects the compact test loop."
+            "standard decision loop; 'MinimalAgent' selects the compact test loop; "
+            "'RepoPilotAgent' adds Repository Intelligence-guided maintenance."
         ),
         json_schema_extra={
             SETTINGS_METADATA_KEY: SettingsFieldMetadata(

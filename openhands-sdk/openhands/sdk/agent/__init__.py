@@ -11,6 +11,7 @@ from openhands.sdk.agent.registry import (
     register_agent_type,
     resolve_agent_type,
 )
+from openhands.sdk.agent.repopilot_agent import RepoPilotAgent
 
 
 if TYPE_CHECKING:
@@ -34,6 +35,7 @@ __all__ = [
     "AgentType",
     "ACPAgent",
     "MinimalAgent",
+    "RepoPilotAgent",
     "list_agent_types",
     "register_agent_type",
     "resolve_agent_type",
