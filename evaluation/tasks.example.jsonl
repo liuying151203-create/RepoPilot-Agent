@@ -1,0 +1,1 @@
+{"task_id":"inventory-restore","repository":"fixtures/inventory","prompt":"Fix order cancellation so it restores reserved inventory and make the existing test pass.","test_command":["python","test_orders.py"]}
