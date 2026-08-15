@@ -10,9 +10,11 @@ from openhands.tools.repository_intelligence.models import (
     DependencyQuery,
     DiffAnalysisRequest,
     DiffAnalysisResponse,
+    IntelligenceGraphResponse,
     RepositoryContextRequest,
     RepositoryContextResponse,
     RepositoryIndexStatus,
+    RepositoryIntelligenceLevelRequest,
     RepositoryIntelligenceToggleRequest,
     RepositoryQuery,
     SearchCodeResponse,
@@ -68,6 +70,17 @@ async def set_enabled(
         raise _bad_request(exc) from exc
 
 
+@repository_intelligence_router.put("/level")
+async def set_level(
+    body: RepositoryIntelligenceLevelRequest, request: Request
+) -> RepositoryIndexStatus:
+    service = get_repository_intelligence_service(request)
+    try:
+        return await asyncio.to_thread(service.set_level, body)
+    except ValueError as exc:
+        raise _bad_request(exc) from exc
+
+
 @repository_intelligence_router.post("/indexes")
 async def build_index(
     body: BuildIndexRequest, request: Request
@@ -88,6 +101,20 @@ async def refresh_index(
         return await asyncio.to_thread(service.build_index, body)
     except ValueError as exc:
         raise _bad_request(exc) from exc
+
+
+@repository_intelligence_router.delete("/indexes")
+async def clear_index(
+    request: Request,
+    repository_path: str = Query(min_length=1),
+) -> RepositoryIndexStatus:
+    service = get_repository_intelligence_service(request)
+    try:
+        return await asyncio.to_thread(service.clear_index, repository_path)
+    except ValueError as exc:
+        raise _bad_request(exc) from exc
+    except RuntimeError as exc:
+        raise _index_state_conflict(exc) from exc
 
 
 @repository_intelligence_router.post("/search")
@@ -139,6 +166,42 @@ async def get_repository_context(
     service = get_repository_intelligence_service(request)
     try:
         return await asyncio.to_thread(service.get_repository_context, body)
+    except ValueError as exc:
+        raise _bad_request(exc) from exc
+    except RuntimeError as exc:
+        raise _index_state_conflict(exc) from exc
+
+
+@repository_intelligence_router.get("/graph")
+async def get_graph(
+    request: Request,
+    repository_path: str = Query(min_length=1),
+    limit: int = Query(default=200, ge=1, le=1000),
+) -> IntelligenceGraphResponse:
+    service = get_repository_intelligence_service(request)
+    try:
+        return await asyncio.to_thread(service.graph, repository_path, limit=limit)
+    except ValueError as exc:
+        raise _bad_request(exc) from exc
+    except RuntimeError as exc:
+        raise _index_state_conflict(exc) from exc
+
+
+@repository_intelligence_router.get("/graph/neighborhood")
+async def get_graph_neighborhood(
+    request: Request,
+    repository_path: str = Query(min_length=1),
+    node_id: str = Query(min_length=1),
+    limit: int = Query(default=100, ge=1, le=500),
+) -> IntelligenceGraphResponse:
+    service = get_repository_intelligence_service(request)
+    try:
+        return await asyncio.to_thread(
+            service.graph,
+            repository_path,
+            node_id=node_id,
+            limit=limit,
+        )
     except ValueError as exc:
         raise _bad_request(exc) from exc
     except RuntimeError as exc:

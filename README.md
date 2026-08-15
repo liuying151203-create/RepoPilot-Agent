@@ -218,11 +218,33 @@ docker compose up -d
 ```bash
 export OH_SOURCEBOT_URL=http://127.0.0.1:3000
 export OH_SOURCEBOT_API_KEY=<仅在 Sourcebot 开启鉴权时填写>
+export OH_SOURCEBOT_WORKER_URL=http://127.0.0.1:3060
+export OH_SOURCEBOT_CONFIG_PATH=/var/lib/repopilot/sourcebot/config.json
+export OH_SOURCEBOT_REPOSITORY_MOUNT_ROOT=/repositories
 ```
 
-Sourcebot Docker 的 Worker API 默认不暴露给宿主机，因此
-`OH_SOURCEBOT_WORKER_URL` 通常留空；Sourcebot 会按自身配置维护索引，RepoPilot
-使用公开搜索 API 查询。
+本地仓库使用 RepoPilot 管理的只读索引快照。Sourcebot 容器需要将相同目录挂载为：
+
+```yaml
+ports:
+  - "3000:3000"
+  - "127.0.0.1:3060:3060"
+volumes:
+  - /var/lib/repopilot/sourcebot/repositories:/repositories:ro
+  - /var/lib/repopilot/sourcebot:/repopilot-sourcebot:ro
+environment:
+  - CONFIG_PATH=/repopilot-sourcebot/config.json
+```
+
+`OH_REPOSITORY_INTELLIGENCE_DIR` 应设置为 `/var/lib/repopilot` 下用于持久化
+Repository Intelligence 状态的目录。公开 GitHub 仓库由 Worker 注册；本地仓库由
+RepoPilot 更新受控快照和独立配置，不会修改原仓库的 `origin`，也不会覆盖用户维护的
+Sourcebot 配置。
+
+Sourcebot Docker 的 Worker API 默认不暴露给宿主机。要启用公开 GitHub 仓库的一键
+注册与主动 Refresh，需要在 Sourcebot Compose 中将 Worker 的 `3060` 端口绑定到
+`127.0.0.1:3060`；若不暴露 Worker，已写入受控配置的本地快照仍会由 Sourcebot 的
+文件监听自动同步。
 
 ### Potpie
 
@@ -239,10 +261,11 @@ RepoPilot 通过 `potpie --json resolve` 读取图谱上下文。若命令不在
 
 ```bash
 export OH_POTPIE_COMMAND=/path/to/potpie
+export OH_POTPIE_URL=http://127.0.0.1:<potpie-daemon-port>
 ```
 
-Sourcebot 或 Potpie 未配置时不会阻止 Local Index 工作，状态会显示在前端 Provider
-标签中。
+增强服务未配置时不会阻止基础仓库理解工作；前端只展示统一的能力档位和环境提示，
+不会暴露或嵌入底层引擎页面。
 
 ## 验证当前 Agent
 

@@ -9,7 +9,10 @@ from openhands.tools.repository_intelligence.models import (
     BuildIndexRequest,
     DependencyEdge,
     DiffAnalysisRequest,
+    IntelligenceGraphNode,
+    IntelligenceGraphResponse,
     RepositoryContextRequest,
+    RepositoryIntelligenceLevelRequest,
     RepositoryIntelligenceToggleRequest,
     RepositoryQuery,
 )
@@ -98,6 +101,38 @@ def test_index_metadata_does_not_copy_source(tmp_path: Path) -> None:
     assert "return {'order_id'" not in payload
 
 
+def test_legacy_default_provider_list_keeps_full_build_behavior(
+    tmp_path: Path,
+) -> None:
+    repository = _sample_repository(tmp_path)
+    service = RepositoryIntelligenceService(tmp_path / "indexes")
+
+    status = service.build_index(BuildIndexRequest(repository_path=str(repository)))
+
+    assert status.index_level == "context_graph"
+    assert status.capabilities == [
+        "repository_map",
+        "code_search",
+        "context_graph",
+    ]
+
+
+def test_clear_removes_only_the_repository_index(tmp_path: Path) -> None:
+    repository = _sample_repository(tmp_path)
+    storage = tmp_path / "indexes"
+    service = RepositoryIntelligenceService(storage)
+    service.build_index(
+        BuildIndexRequest(repository_path=str(repository), providers=["local"])
+    )
+    unrelated = storage / "unrelated.txt"
+    unrelated.write_text("keep", encoding="utf-8")
+
+    status = service.clear_index(str(repository))
+
+    assert status.state == "not_indexed"
+    assert unrelated.read_text(encoding="utf-8") == "keep"
+
+
 def test_tools_require_user_enabled_built_index(tmp_path: Path) -> None:
     repository = _sample_repository(tmp_path)
     service = RepositoryIntelligenceService(tmp_path / "indexes")
@@ -157,11 +192,59 @@ def test_dependency_analysis_combines_potpie_graph(tmp_path: Path, monkeypatch) 
         )
     )
     monkeypatch.setattr(service.potpie, "resolve", resolve)
+    state = service._load_state(repository)
+    state["provider_states"]["potpie"] = "indexed"
+    service._save_state(repository, state)
+    service.set_level(
+        RepositoryIntelligenceLevelRequest(
+            repository_path=str(repository), index_level="context_graph"
+        )
+    )
 
     result = service.analyze_dependencies(str(repository), "inventory.py")
 
     assert "potpie" in result.providers_used
     assert any(edge.provider == "potpie" for edge in result.edges)
+
+
+def test_graph_requires_built_complete_intelligence(
+    tmp_path: Path, monkeypatch
+) -> None:
+    repository = _sample_repository(tmp_path)
+    service = RepositoryIntelligenceService(tmp_path / "indexes")
+    service.build_index(
+        BuildIndexRequest(repository_path=str(repository), providers=["local"])
+    )
+    service.set_level(
+        RepositoryIntelligenceLevelRequest(
+            repository_path=str(repository), index_level="context_graph"
+        )
+    )
+    try:
+        service.graph(str(repository))
+    except RuntimeError as exc:
+        assert "not indexed" in str(exc)
+    else:
+        raise AssertionError("graph should require a built context graph")
+
+    state = service._load_state(repository)
+    state["provider_states"]["potpie"] = "indexed"
+    service._save_state(repository, state)
+    graph = Mock(
+        return_value=IntelligenceGraphResponse(
+            nodes=[
+                IntelligenceGraphNode(
+                    id="service:inventory", caption="Inventory", type="Service"
+                )
+            ]
+        )
+    )
+    monkeypatch.setattr(service.potpie, "graph", graph)
+
+    result = service.graph(str(repository), node_id="service:inventory")
+
+    assert result.nodes[0].caption == "Inventory"
+    graph.assert_called_once_with(repository, node_id="service:inventory", limit=200)
 
 
 def test_repository_intelligence_rest_flow(tmp_path: Path) -> None:
@@ -201,6 +284,20 @@ def test_repository_intelligence_rest_flow(tmp_path: Path) -> None:
         )
         assert built.status_code == 200
         assert built.json()["state"] == "indexed"
+        assert built.json()["index_level"] == "repository_map"
+
+        selected = client.put(
+            "/api/repository-intelligence/level",
+            json={
+                "repository_path": str(repository),
+                "index_level": "code_search",
+            },
+        )
+        assert selected.status_code == 200
+        assert selected.json()["capabilities"] == [
+            "repository_map",
+            "code_search",
+        ]
 
         context = client.post(
             "/api/repository-intelligence/context",

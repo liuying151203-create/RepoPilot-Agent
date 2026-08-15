@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 from collections import deque
 from datetime import UTC, datetime
@@ -17,20 +18,32 @@ from openhands.tools.repository_intelligence.adapters import (
 )
 from openhands.tools.repository_intelligence.models import (
     BuildIndexRequest,
+    Capability,
     CodeMatch,
     CodeSymbol,
     DependencyAnalysisResponse,
     DependencyEdge,
     DiffAnalysisRequest,
     DiffAnalysisResponse,
+    IntelligenceGraphResponse,
+    IntelligenceLevel,
+    ProviderRepositoryState,
     ProviderStatus,
     RepositoryContextRequest,
     RepositoryContextResponse,
     RepositoryIndexStatus,
+    RepositoryIntelligenceLevelRequest,
     RepositoryIntelligenceToggleRequest,
     RepositoryQuery,
     SearchCodeResponse,
 )
+
+
+_LEVEL_CAPABILITIES: dict[IntelligenceLevel, list[Capability]] = {
+    "repository_map": ["repository_map"],
+    "code_search": ["repository_map", "code_search"],
+    "context_graph": ["repository_map", "code_search", "context_graph"],
+}
 
 
 _SOURCE_SUFFIXES = {
@@ -87,8 +100,8 @@ class RepositoryIntelligenceService:
             configured or storage_dir or Path.cwd() / "storage" / "project_index"
         ).resolve()
         self.storage_dir.mkdir(parents=True, exist_ok=True)
-        self.sourcebot = SourcebotAdapter()
-        self.potpie = PotpieAdapter()
+        self.sourcebot = SourcebotAdapter(self.storage_dir)
+        self.potpie = PotpieAdapter(self.storage_dir)
 
     def _repository(self, value: str) -> Path:
         repository = Path(value).expanduser().resolve()
@@ -141,50 +154,116 @@ class RepositoryIntelligenceService:
         temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         temporary.replace(path)
 
-    def _is_enabled(self, repository: Path) -> bool:
+    def _load_state(self, repository: Path) -> dict[str, Any]:
         path = self._state_path(repository)
         if not path.is_file():
-            return False
-        return bool(json.loads(path.read_text(encoding="utf-8")).get("enabled"))
+            return {"enabled": False, "intelligence_level": "repository_map"}
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload.setdefault("intelligence_level", "repository_map")
+        payload.setdefault("provider_states", {})
+        return payload
 
-    def _save_enabled(self, repository: Path, enabled: bool) -> None:
+    def _save_state(self, repository: Path, payload: dict[str, Any]) -> None:
         path = self._state_path(repository)
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps({"enabled": enabled}), encoding="utf-8")
+        temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         temporary.replace(path)
+
+    def _is_enabled(self, repository: Path) -> bool:
+        return bool(self._load_state(repository).get("enabled"))
+
+    def _level(self, repository: Path) -> IntelligenceLevel:
+        value = self._load_state(repository).get("intelligence_level")
+        if value in _LEVEL_CAPABILITIES:
+            return value
+        return "repository_map"
+
+    def _provider_state(
+        self, repository: Path, provider: str
+    ) -> ProviderRepositoryState | None:
+        states = self._load_state(repository).get("provider_states") or {}
+        value = states.get(provider)
+        if value in {"not_built", "preparing", "indexing", "indexed", "error"}:
+            return value
+        return None
 
     def set_enabled(
         self, request: RepositoryIntelligenceToggleRequest
     ) -> RepositoryIndexStatus:
         repository = self._repository(request.repository_path)
-        self._save_enabled(repository, request.enabled)
+        state = self._load_state(repository)
+        state["enabled"] = request.enabled
+        self._save_state(repository, state)
+        return self.status(str(repository))
+
+    def set_level(
+        self, request: RepositoryIntelligenceLevelRequest
+    ) -> RepositoryIndexStatus:
+        repository = self._repository(request.repository_path)
+        state = self._load_state(repository)
+        state["enabled"] = True
+        state["intelligence_level"] = request.index_level
+        self._save_state(repository, state)
+        return self.status(str(repository))
+
+    def clear_index(self, repository_path: str) -> RepositoryIndexStatus:
+        repository = self._repository(repository_path)
+        index_directory = self._index_path(repository).parent.resolve()
+        storage = self.storage_dir.resolve()
+        if index_directory.parent != storage:
+            raise RuntimeError("invalid managed index path")
+        self.sourcebot.clear_repository(repository)
+        if index_directory.is_dir():
+            shutil.rmtree(index_directory)
         return self.status(str(repository))
 
     def status(self, repository_path: str) -> RepositoryIndexStatus:
         repository = self._repository(repository_path)
         payload = self._load(repository)
+        state = self._load_state(repository)
+        level = self._level(repository)
+        capabilities = _LEVEL_CAPABILITIES[level]
+        local_indexed = payload is not None
+        sourcebot = self.sourcebot.status(
+            repository.name, selected="code_search" in capabilities
+        )
+        potpie = self.potpie.status(
+            repository, selected="context_graph" in capabilities
+        )
+        persisted_potpie_state = self._provider_state(repository, "potpie")
+        if persisted_potpie_state:
+            potpie.repository_state = persisted_potpie_state
+        elif potpie.repository_state == "indexed":
+            potpie.repository_state = "not_built"
         providers = [
             ProviderStatus(
                 name="local",
                 configured=True,
                 available=True,
+                service_state="ready",
+                repository_state="indexed" if local_indexed else "not_built",
+                capability="repository_map",
+                selected=True,
+                item_count=(len(payload.get("files", [])) if payload else 0),
                 detail="built-in symbol and dependency index",
             ),
-            self.sourcebot.status(),
-            self.potpie.status(repository),
+            sourcebot,
+            potpie,
         ]
         if payload is None:
             return RepositoryIndexStatus(
                 repository_path=str(repository),
                 repository_name=repository.name,
-                enabled=self._is_enabled(repository),
+                enabled=bool(state.get("enabled")),
                 providers=providers,
+                index_level=level,
+                capabilities=capabilities,
             )
         return RepositoryIndexStatus(
             repository_path=str(repository),
             repository_name=repository.name,
-            enabled=self._is_enabled(repository),
+            enabled=bool(state.get("enabled")),
             state="indexed",
             file_count=len(payload.get("files", [])),
             symbol_count=len(payload.get("symbols", [])),
@@ -192,10 +271,20 @@ class RepositoryIntelligenceService:
             graph_ready=bool(payload.get("dependencies")),
             updated_at=datetime.fromisoformat(payload["updated_at"]),
             providers=providers,
+            index_level=level,
+            capabilities=capabilities,
         )
 
     def build_index(self, request: BuildIndexRequest) -> RepositoryIndexStatus:
         repository = self._repository(request.repository_path)
+        level = request.index_level or self._level(repository)
+        if request.index_level is None:
+            if "potpie" in request.providers:
+                level = "context_graph"
+            elif "sourcebot" in request.providers:
+                level = "code_search"
+            else:
+                level = "repository_map"
         files: list[str] = []
         symbols: list[dict[str, Any]] = []
         dependencies: list[dict[str, Any]] = []
@@ -215,32 +304,44 @@ class RepositoryIntelligenceService:
                 dependency["target"], dependency["target"]
             )
 
+        updated_at = datetime.now(UTC)
+        local_payload = {
+            "schema_version": 2,
+            "repository_path": str(repository),
+            "updated_at": updated_at.isoformat(),
+            "files": files,
+            "symbols": symbols,
+            "dependencies": dependencies,
+        }
+        self._save(repository, local_payload)
         providers: list[ProviderStatus] = [
             ProviderStatus(
                 name="local",
                 configured=True,
                 available=True,
+                service_state="ready",
+                repository_state="indexed",
+                capability="repository_map",
+                selected=True,
+                item_count=len(files),
                 detail="symbol and dependency metadata built",
             )
         ]
-        if "sourcebot" in request.providers:
-            providers.append(self.sourcebot.refresh_repository(repository.name))
-        if "potpie" in request.providers:
-            providers.append(self.potpie.ensure_repository(repository))
-
-        updated_at = datetime.now(UTC)
-        self._save_enabled(repository, True)
-        self._save(
-            repository,
-            {
-                "schema_version": 1,
-                "repository_path": str(repository),
-                "updated_at": updated_at.isoformat(),
-                "files": files,
-                "symbols": symbols,
-                "dependencies": dependencies,
-            },
-        )
+        capabilities = _LEVEL_CAPABILITIES[level]
+        if "code_search" in capabilities:
+            providers.append(self.sourcebot.build_repository(repository))
+        else:
+            providers.append(self.sourcebot.status(repository.name))
+        if "context_graph" in capabilities:
+            providers.append(self.potpie.ensure_repository(repository, local_payload))
+        else:
+            providers.append(self.potpie.status(repository))
+        state = self._load_state(repository)
+        state.update({"enabled": True, "intelligence_level": level})
+        state["provider_states"] = {
+            provider.name: provider.repository_state for provider in providers
+        }
+        self._save_state(repository, state)
         return RepositoryIndexStatus(
             repository_path=str(repository),
             repository_name=repository.name,
@@ -252,11 +353,14 @@ class RepositoryIntelligenceService:
             graph_ready=bool(dependencies),
             updated_at=updated_at,
             providers=providers,
+            index_level=level,
+            capabilities=capabilities,
         )
 
     def search_code(self, request: RepositoryQuery) -> SearchCodeResponse:
         repository = self._repository(request.repository_path)
         payload = self._require_index(repository)
+        level = self._level(repository)
         terms = self._terms(request.query)
         ranked: list[CodeMatch] = []
         for symbol_data in payload.get("symbols", []):
@@ -276,18 +380,30 @@ class RepositoryIntelligenceService:
             if score:
                 ranked.append(CodeMatch(path=path, score=score * 0.8))
 
-        providers = ["local"]
-        if self.sourcebot.configured:
+        providers_queried = ["local"]
+        contributions: dict[Capability, int] = {"repository_map": len(ranked)}
+        if level in {"code_search", "context_graph"}:
+            sourcebot_status = self.sourcebot.status(repository.name, selected=True)
+        else:
+            sourcebot_status = None
+        if sourcebot_status and sourcebot_status.repository_state == "indexed":
+            providers_queried.append("sourcebot")
+            contributions["code_search"] = 0
             try:
-                ranked.extend(
-                    self.sourcebot.search(request.query, repository.name, request.limit)
+                external = self.sourcebot.search(
+                    request.query, repository.name, request.limit
                 )
-                providers.append("sourcebot")
+                ranked.extend(external)
+                contributions["code_search"] = len(external)
             except Exception:
                 pass
         return SearchCodeResponse(
             matches=self._deduplicate_matches(ranked, request.limit),
-            providers_used=providers,
+            providers_used=providers_queried,
+            providers_queried=providers_queried,
+            capabilities_used=list(contributions),
+            capability_contributions=contributions,
+            index_level=level,
         )
 
     def analyze_dependencies(
@@ -300,18 +416,27 @@ class RepositoryIntelligenceService:
     ) -> DependencyAnalysisResponse:
         repository = self._repository(repository_path)
         payload = self._require_index(repository)
+        level = self._level(repository)
         edges = [
             DependencyEdge.model_validate(item)
             for item in payload.get("dependencies", [])
         ]
         providers = ["local"]
-        if include_external:
+        local_count = len(edges)
+        contributions: dict[Capability, int] = {"repository_map": local_count}
+        if (
+            include_external
+            and level == "context_graph"
+            and self._provider_state(repository, "potpie") == "indexed"
+        ):
+            providers.append("potpie")
+            contributions["context_graph"] = 0
             try:
                 _, potpie_edges = self.potpie.resolve(
                     repository, f"Analyze dependencies for {symbol_or_path}"
                 )
                 edges = self._deduplicate_edges([*edges, *potpie_edges])
-                providers.append("potpie")
+                contributions["context_graph"] = len(potpie_edges)
             except Exception:
                 pass
         needle = symbol_or_path.casefold()
@@ -320,9 +445,9 @@ class RepositoryIntelligenceService:
         frontier = deque([(symbol_or_path, 0)])
         visited: set[str] = set()
         while frontier:
-            current, level = frontier.popleft()
+            current, depth_level = frontier.popleft()
             normalized = current.casefold()
-            if normalized in visited or level >= depth:
+            if normalized in visited or depth_level >= depth:
                 continue
             visited.add(normalized)
             for edge in edges:
@@ -335,8 +460,8 @@ class RepositoryIntelligenceService:
                     for candidate in (edge.source, edge.target):
                         if candidate.endswith(tuple(_SOURCE_SUFFIXES)):
                             impacted.add(candidate)
-                    frontier.append((edge.source, level + 1))
-                    frontier.append((edge.target, level + 1))
+                    frontier.append((edge.source, depth_level + 1))
+                    frontier.append((edge.target, depth_level + 1))
         if not selected:
             selected = [
                 edge
@@ -347,6 +472,9 @@ class RepositoryIntelligenceService:
             edges=selected,
             impacted_files=sorted(impacted),
             providers_used=providers,
+            capabilities_used=list(contributions),
+            capability_contributions=contributions,
+            index_level=level,
         )
 
     def analyze_diff(self, request: DiffAnalysisRequest) -> DiffAnalysisResponse:
@@ -367,6 +495,9 @@ class RepositoryIntelligenceService:
             changed_files=changed,
             impacted_files=sorted(impacted - set(changed)),
             relationships=self._deduplicate_edges(all_edges),
+            capabilities_used=["repository_map"],
+            capability_contributions={"repository_map": len(all_edges)},
+            index_level=self._level(self._repository(request.repository_path)),
         )
 
     def get_repository_context(
@@ -374,6 +505,7 @@ class RepositoryIntelligenceService:
     ) -> RepositoryContextResponse:
         repository = self._repository(request.repository_path)
         payload = self._require_index(repository)
+        level = self._level(repository)
         search = self.search_code(
             RepositoryQuery(
                 repository_path=str(repository),
@@ -384,15 +516,24 @@ class RepositoryIntelligenceService:
         matches = list(search.matches)
         relationships: list[DependencyEdge] = []
         providers = list(search.providers_used)
-        try:
-            potpie_matches, potpie_edges = self.potpie.resolve(repository, request.task)
-            matches = self._deduplicate_matches(
-                [*matches, *potpie_matches], request.limit
-            )
-            relationships.extend(potpie_edges)
+        contributions = dict(search.capability_contributions)
+        if (
+            level == "context_graph"
+            and self._provider_state(repository, "potpie") == "indexed"
+        ):
             providers.append("potpie")
-        except Exception:
-            pass
+            contributions["context_graph"] = 0
+            try:
+                potpie_matches, potpie_edges = self.potpie.resolve(
+                    repository, request.task
+                )
+                matches = self._deduplicate_matches(
+                    [*matches, *potpie_matches], request.limit
+                )
+                relationships.extend(potpie_edges)
+                contributions["context_graph"] = len(potpie_matches) + len(potpie_edges)
+            except Exception:
+                pass
 
         relevant_files = list(dict.fromkeys(match.path for match in matches))
         for path in relevant_files[:10]:
@@ -443,8 +584,9 @@ class RepositoryIntelligenceService:
             )
         ][:10]
         summary = (
-            f"Retrieved {len(relevant_files)} files, {len(symbols)} symbols, "
-            f"and {len(relationships)} relationships using {', '.join(providers)}."
+            f"Prepared {len(relevant_files)} files, {len(symbols)} symbols, "
+            f"and {len(relationships)} relationships from "
+            f"{len(contributions)} capability layers."
         )
         return RepositoryContextResponse(
             task=request.task,
@@ -455,8 +597,26 @@ class RepositoryIntelligenceService:
             tests=tests,
             matches=matches,
             providers_used=list(dict.fromkeys(providers)),
+            capabilities_used=list(contributions),
+            capability_contributions=contributions,
+            index_level=level,
             summary=summary,
         )
+
+    def graph(
+        self,
+        repository_path: str,
+        *,
+        node_id: str | None = None,
+        limit: int = 200,
+    ) -> IntelligenceGraphResponse:
+        repository = self._repository(repository_path)
+        self._require_index(repository)
+        if self._level(repository) != "context_graph":
+            raise RuntimeError("The complete code intelligence level is not enabled")
+        if self._provider_state(repository, "potpie") != "indexed":
+            raise RuntimeError("The repository context graph is not indexed")
+        return self.potpie.graph(repository, node_id=node_id, limit=limit)
 
     def _require_index(self, repository: Path) -> dict[str, Any]:
         if not self._is_enabled(repository):
