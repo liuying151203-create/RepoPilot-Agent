@@ -126,10 +126,14 @@ def test_clear_removes_only_the_repository_index(tmp_path: Path) -> None:
     )
     unrelated = storage / "unrelated.txt"
     unrelated.write_text("keep", encoding="utf-8")
+    baseline = service.potpie._baseline_path(repository)
+    baseline.parent.mkdir(parents=True)
+    baseline.write_text("{}", encoding="utf-8")
 
     status = service.clear_index(str(repository))
 
     assert status.state == "not_indexed"
+    assert not baseline.exists()
     assert unrelated.read_text(encoding="utf-8") == "keep"
 
 

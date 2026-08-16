@@ -409,6 +409,18 @@ class PotpieAdapter:
         self.baseline_root = root / "potpie"
         self.daemon_url = os.getenv("OH_POTPIE_URL", "").rstrip("/")
 
+    def _baseline_path(self, repository: Path) -> Path:
+        key = hashlib.sha256(str(repository.resolve()).encode()).hexdigest()[:20]
+        return self.baseline_root / f"{key}.json"
+
+    def clear_repository(self, repository: Path) -> None:
+        path = self._baseline_path(repository).resolve()
+        root = self.baseline_root.resolve()
+        if path.parent != root:
+            raise RuntimeError("invalid managed graph baseline path")
+        if path.is_file():
+            path.unlink()
+
     def _run(self, repository: Path, *args: str) -> dict[str, Any]:
         command = [*shlex.split(self.command), "--json", *args]
         completed = subprocess.run(
@@ -633,8 +645,7 @@ class PotpieAdapter:
             )
         payload = {"operations": operations}
         self.baseline_root.mkdir(parents=True, exist_ok=True)
-        key = hashlib.sha256(str(repository.resolve()).encode()).hexdigest()[:20]
-        path = self.baseline_root / f"{key}.json"
+        path = self._baseline_path(repository)
         temporary = path.with_suffix(".tmp")
         temporary.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         temporary.replace(path)

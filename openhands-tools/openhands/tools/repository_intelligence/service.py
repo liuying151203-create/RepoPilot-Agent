@@ -214,6 +214,7 @@ class RepositoryIntelligenceService:
         if index_directory.parent != storage:
             raise RuntimeError("invalid managed index path")
         self.sourcebot.clear_repository(repository)
+        self.potpie.clear_repository(repository)
         if index_directory.is_dir():
             shutil.rmtree(index_directory)
         return self.status(str(repository))
