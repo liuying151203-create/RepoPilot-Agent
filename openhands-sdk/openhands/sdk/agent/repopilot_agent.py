@@ -7,14 +7,10 @@ from pydantic import model_validator
 from openhands.sdk.agent.agent import Agent
 from openhands.sdk.agent.registry import register_agent_type
 from openhands.sdk.tool import Tool
+from openhands.sdk.tool.defaults import REPOSITORY_INTELLIGENCE_TOOL_NAMES
 
 
-REPOPILOT_TOOL_NAMES = (
-    "get_repository_context",
-    "search_code",
-    "analyze_dependency",
-    "analyze_diff",
-)
+REPOPILOT_TOOL_NAMES = REPOSITORY_INTELLIGENCE_TOOL_NAMES
 
 REPOPILOT_SYSTEM_PROMPT = """You are RepoPilot, a repository-aware software
 engineering agent.

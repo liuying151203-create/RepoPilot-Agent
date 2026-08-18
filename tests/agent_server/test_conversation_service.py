@@ -22,6 +22,7 @@ from openhands.agent_server.conversation_service import (
     ConversationService,
     _ConversationRecord,
     _get_worktree_start_point,
+    _inject_repository_intelligence,
 )
 from openhands.agent_server.event_service import EventService
 from openhands.agent_server.models import (
@@ -34,7 +35,7 @@ from openhands.agent_server.models import (
     UpdateConversationRequest,
 )
 from openhands.agent_server.utils import safe_rmtree as _safe_rmtree
-from openhands.sdk import LLM, Agent, Message
+from openhands.sdk import LLM, Agent, Message, MinimalAgent, RepoPilotAgent
 from openhands.sdk.agent.acp_agent import ACPAgent
 from openhands.sdk.conversation.state import (
     ConversationExecutionStatus,
@@ -51,6 +52,7 @@ from openhands.sdk.mcp.config import dump_mcp_config
 from openhands.sdk.secret import SecretSource, StaticSecret
 from openhands.sdk.security.confirmation_policy import NeverConfirm
 from openhands.sdk.security.risk import SecurityRisk
+from openhands.sdk.tool.defaults import REPOSITORY_INTELLIGENCE_TOOL_NAMES
 from openhands.sdk.utils.cipher import Cipher
 from openhands.sdk.workspace import LocalWorkspace
 from openhands.tools.terminal.definition import TerminalAction, TerminalObservation
@@ -138,6 +140,111 @@ def conversation_service():
         # Initialize the _event_services dict to simulate an active service
         service._event_services = {}
         yield service
+
+
+@pytest.mark.parametrize("agent_class", [Agent, MinimalAgent])
+def test_repository_intelligence_is_injected_into_openhands_agents(
+    agent_class,
+) -> None:
+    agent = agent_class(
+        llm=LLM(model="gpt-4o", usage_id="test-llm"),
+        tools=[],
+    )
+
+    updated = _inject_repository_intelligence(agent)
+
+    names = [tool.name for tool in updated.tools]
+    assert names == list(REPOSITORY_INTELLIGENCE_TOOL_NAMES)
+    assert updated.agent_context is not None
+    suffix = updated.agent_context.system_message_suffix
+    assert suffix is not None
+    assert "get_repository_context" in suffix
+    assert _inject_repository_intelligence(updated) is updated
+
+
+def test_repository_intelligence_preserves_specialized_and_acp_agents() -> None:
+    repopilot = RepoPilotAgent(
+        llm=LLM(model="gpt-4o", usage_id="test-llm"),
+        tools=[],
+    )
+    acp = ACPAgent(acp_command=["echo", "test"])
+
+    assert _inject_repository_intelligence(repopilot) is repopilot
+    assert [tool.name for tool in repopilot.tools] == list(
+        REPOSITORY_INTELLIGENCE_TOOL_NAMES
+    )
+    assert _inject_repository_intelligence(acp) is acp
+
+
+@pytest.mark.asyncio
+async def test_start_conversation_persists_repository_intelligence_tools(
+    conversation_service, tmp_path
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    request = StartConversationRequest(
+        agent=MinimalAgent(
+            llm=LLM(model="gpt-4o", usage_id="test-llm"),
+            tools=[],
+        ),
+        workspace=LocalWorkspace(working_dir=workspace),
+        confirmation_policy=NeverConfirm(),
+    )
+    captured: dict[str, StoredConversation] = {}
+
+    async def fake_start(stored: StoredConversation, **_kwargs):
+        captured["stored"] = stored
+        service = AsyncMock(spec=EventService)
+        service.stored = stored
+        service.get_state.return_value = ConversationState(
+            id=stored.id,
+            agent=stored.agent,
+            workspace=stored.workspace,
+            execution_status=ConversationExecutionStatus.IDLE,
+            confirmation_policy=stored.confirmation_policy,
+        )
+        return service
+
+    with patch.object(
+        conversation_service,
+        "_start_event_service",
+        side_effect=fake_start,
+    ):
+        await conversation_service.start_conversation(request)
+
+    assert set(REPOSITORY_INTELLIGENCE_TOOL_NAMES).issubset(
+        {tool.name for tool in captured["stored"].agent.tools}
+    )
+
+
+@pytest.mark.asyncio
+async def test_resuming_conversation_upgrades_legacy_agent_tools(
+    conversation_service, sample_stored_conversation
+) -> None:
+    stored = sample_stored_conversation
+    conversation_service._conversation_records[stored.id] = _ConversationRecord(
+        stored=stored,
+        execution_status=ConversationExecutionStatus.IDLE,
+    )
+    captured: dict[str, StoredConversation] = {}
+
+    async def fake_start(updated: StoredConversation, **_kwargs):
+        captured["stored"] = updated
+        return AsyncMock(spec=EventService)
+
+    with (
+        patch.object(conversation_service, "_prepare_persisted_runtime"),
+        patch.object(
+            conversation_service,
+            "_start_event_service",
+            side_effect=fake_start,
+        ),
+    ):
+        await conversation_service._get_or_load_event_service_locked(stored.id)
+
+    assert set(REPOSITORY_INTELLIGENCE_TOOL_NAMES).issubset(
+        {tool.name for tool in captured["stored"].agent.tools}
+    )
 
 
 @pytest.fixture
@@ -1744,7 +1851,9 @@ class TestConversationServiceStartConversation:
         assert stored.worktree is True
         assert stored.workspace.working_dir == str(workspace_dir)
         assert result.workspace.working_dir == str(workspace_dir)
-        assert stored.agent.agent_context is None
+        context = stored.agent.agent_context
+        assert context is not None
+        assert "dedicated git worktree" not in (context.system_message_suffix or "")
         assert not (worktree_root / str(conversation_id)).exists()
 
     def test_get_worktree_start_point_prefers_origin_default_branch(self, tmp_path):

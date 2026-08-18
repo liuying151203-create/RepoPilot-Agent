@@ -34,6 +34,14 @@ injection. Clients (canvas) add it themselves on the settings launch path.
 SUB_AGENT_TOOL_NAME = "task_tool_set"
 """Name of the sub-agent delegation tool set, gated on ``enable_sub_agents``."""
 
+REPOSITORY_INTELLIGENCE_TOOL_NAMES: tuple[str, ...] = (
+    "get_repository_context",
+    "search_code",
+    "analyze_dependency",
+    "analyze_diff",
+)
+"""Read-only repository intelligence tools injected by capable serving layers."""
+
 
 def default_tool_specs(
     *,

@@ -69,6 +69,7 @@ from openhands.sdk.mcp.utils import MCPToolProvider
 from openhands.sdk.observability import OPERATION_METADATA_KEY, observe
 from openhands.sdk.tool import BROWSER_TOOL_NAME, Tool, is_tool_usable
 from openhands.sdk.tool.client_tool import register_client_tools
+from openhands.sdk.tool.defaults import REPOSITORY_INTELLIGENCE_TOOL_NAMES
 from openhands.sdk.utils.cipher import Cipher
 from openhands.sdk.workspace import LocalWorkspace
 
@@ -78,6 +79,12 @@ if TYPE_CHECKING:
     from openhands.sdk.subagent.schema import AgentDefinition
 
 CONVERSATION_WORKTREE_ROOT = Path("/tmp/conversation-worktrees")
+
+_REPOSITORY_INTELLIGENCE_GUIDANCE = (
+    "Repository Intelligence tools are available for repository maintenance. "
+    "Use get_repository_context before broad exploration when an index is enabled, "
+    "then verify retrieved hints against the workspace source before editing."
+)
 
 
 class CredentialBindingActivationRequired(RuntimeError):
@@ -126,6 +133,21 @@ def _append_system_message_suffix(agent: AgentBase, addition: str) -> AgentBase:
     suffix = f"{existing_suffix}\n\n{addition}" if existing_suffix else addition
     updated_context = context.model_copy(update={"system_message_suffix": suffix})
     return agent.model_copy(update={"agent_context": updated_context})
+
+
+def _inject_repository_intelligence(agent: AgentBase) -> AgentBase:
+    if not agent.supports_openhands_tools:
+        return agent
+    existing_names = {tool.name for tool in agent.tools}
+    additions = [
+        Tool(name=name)
+        for name in REPOSITORY_INTELLIGENCE_TOOL_NAMES
+        if name not in existing_names
+    ]
+    if not additions:
+        return agent
+    updated = agent.model_copy(update={"tools": [*agent.tools, *additions]})
+    return _append_system_message_suffix(updated, _REPOSITORY_INTELLIGENCE_GUIDANCE)
 
 
 def _has_git_remote(repo_root: Path, remote: str = "origin") -> bool:
@@ -971,6 +993,9 @@ class ConversationService:
                 "credential_binding_activation_required"
             )
 
+        updated_agent = _inject_repository_intelligence(record.stored.agent)
+        if updated_agent is not record.stored.agent:
+            record.stored = record.stored.model_copy(update={"agent": updated_agent})
         await asyncio.to_thread(self._prepare_persisted_runtime, record.stored)
         try:
             return await self._start_event_service(record.stored)
@@ -1369,6 +1394,10 @@ class ConversationService:
             )
 
         request = _prepare_request_workspace(request, conversation_id)
+        assert request.agent is not None
+        request = request.model_copy(
+            update={"agent": _inject_repository_intelligence(request.agent)}
+        )
 
         managed_codex_credential = self._is_codex_agent(request.agent) and (
             CODEX_AUTH_SECRET_NAME in self._credential_bindings.get(conversation_id, {})
