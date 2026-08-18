@@ -3,6 +3,8 @@ import subprocess
 from pathlib import Path
 from unittest.mock import Mock
 
+import httpx
+
 from openhands.tools.repository_intelligence.adapters import (
     PotpieAdapter,
     SourcebotAdapter,
@@ -70,9 +72,47 @@ def test_sourcebot_search_maps_public_api_results(monkeypatch) -> None:
         headers={
             "Content-Type": "application/json",
             "X-Sourcebot-Client-Source": "repopilot-harness",
-            "Authorization": "Bearer test-key",
+            "X-Sourcebot-Api-Key": "test-key",
         },
         timeout=15.0,
+    )
+
+
+def test_sourcebot_api_key_provider_is_resolved_for_each_request(
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("OH_SOURCEBOT_URL", "http://sourcebot.local")
+    credentials = {"value": "first-key"}
+    adapter = SourcebotAdapter(api_key_provider=lambda: credentials["value"])
+
+    assert adapter._headers()["X-Sourcebot-Api-Key"] == "first-key"
+
+    credentials["value"] = "rotated-key"
+
+    assert adapter._headers()["X-Sourcebot-Api-Key"] == "rotated-key"
+
+
+def test_sourcebot_status_reports_authentication_required(monkeypatch) -> None:
+    monkeypatch.setenv("OH_SOURCEBOT_URL", "http://sourcebot.local")
+    health = Mock()
+    health.raise_for_status.return_value = None
+    unauthorized = httpx.Response(
+        401,
+        request=httpx.Request("GET", "http://sourcebot.local/api/repos"),
+    )
+    get = Mock(side_effect=[health, unauthorized])
+    monkeypatch.setattr(
+        "openhands.tools.repository_intelligence.adapters.httpx.get", get
+    )
+
+    status = SourcebotAdapter().status("inventory", selected=True)
+
+    assert not status.available
+    assert status.service_state == "ready"
+    assert status.repository_state == "error"
+    assert status.requires_credential
+    assert status.detail == (
+        "code search authentication required; configure a code search credential"
     )
 
 
@@ -82,6 +122,9 @@ def test_potpie_registers_repository_when_active_pot_is_unrelated(
     repository = tmp_path / "Inventory_Service"
     repository.mkdir()
     adapter = PotpieAdapter()
+    monkeypatch.setattr(
+        adapter, "_ensure_daemon", Mock(return_value="http://127.0.0.1:43100")
+    )
     calls: list[tuple[str, ...]] = []
 
     def run(_repository: Path, *args: str):
@@ -171,6 +214,9 @@ def test_potpie_baseline_uses_verified_idempotent_bulk_apply(
     repository = tmp_path / "inventory"
     repository.mkdir()
     adapter = PotpieAdapter(tmp_path / "managed")
+    monkeypatch.setattr(
+        adapter, "_ensure_daemon", Mock(return_value="http://127.0.0.1:43100")
+    )
     calls: list[tuple[str, ...]] = []
 
     def run(_repository: Path, *args: str):
@@ -209,6 +255,9 @@ def test_potpie_graph_neighborhood_maps_daemon_contract(
     monkeypatch.setenv("OH_POTPIE_URL", "http://context.local")
     adapter = PotpieAdapter(tmp_path / "managed")
     monkeypatch.setattr(
+        adapter, "_ensure_daemon", Mock(return_value="http://context.local")
+    )
+    monkeypatch.setattr(
         adapter,
         "_run",
         Mock(
@@ -239,3 +288,77 @@ def test_potpie_graph_neighborhood_maps_daemon_contract(
         params={"pot": "pot-1", "key": "service:inventory", "depth": 1},
         timeout=45.0,
     )
+
+
+def test_potpie_status_allows_build_to_start_stopped_daemon(
+    tmp_path: Path, monkeypatch
+) -> None:
+    repository = tmp_path / "inventory"
+    repository.mkdir()
+    adapter = PotpieAdapter(tmp_path / "managed")
+    monkeypatch.setattr(
+        "openhands.tools.repository_intelligence.adapters.shutil.which",
+        Mock(return_value="/usr/local/bin/potpie"),
+    )
+    monkeypatch.setattr(adapter, "_run", Mock(return_value={"up": False}))
+
+    status = adapter.status(repository, selected=True)
+
+    assert status.available
+    assert status.service_state == "ready"
+    assert status.repository_state == "not_built"
+    assert "daemon will start" in str(status.detail)
+
+
+def test_potpie_starts_daemon_and_discovers_dynamic_port(
+    tmp_path: Path, monkeypatch
+) -> None:
+    repository = tmp_path / "inventory"
+    repository.mkdir()
+    adapter = PotpieAdapter(tmp_path / "managed")
+    run = Mock(
+        side_effect=[
+            {"up": False, "mode": "detached"},
+            {"pid": 123, "url": "http://127.0.0.1:43123"},
+        ]
+    )
+    probe = Mock()
+    monkeypatch.setattr(adapter, "_run", run)
+    monkeypatch.setattr(adapter, "_probe_daemon", probe)
+
+    url = adapter._ensure_daemon(repository)
+
+    assert url == "http://127.0.0.1:43123"
+    assert adapter._daemon_base_url() == url
+    assert [item.args for item in run.call_args_list] == [
+        (repository, "daemon", "status"),
+        (repository, "daemon", "start"),
+    ]
+    probe.assert_called_once_with(url)
+
+
+def test_potpie_restarts_discovered_daemon_after_failed_health_probe(
+    tmp_path: Path, monkeypatch
+) -> None:
+    repository = tmp_path / "inventory"
+    repository.mkdir()
+    adapter = PotpieAdapter(tmp_path / "managed")
+    adapter._discovered_daemon_url = "http://127.0.0.1:43000"
+    run = Mock(
+        side_effect=[
+            {"up": True, "url": "http://127.0.0.1:43000"},
+            {"pid": 456, "url": "http://127.0.0.1:43001"},
+        ]
+    )
+    probe = Mock(side_effect=[RuntimeError("stale"), RuntimeError("stale"), None])
+    monkeypatch.setattr(adapter, "_run", run)
+    monkeypatch.setattr(adapter, "_probe_daemon", probe)
+
+    url = adapter._ensure_daemon(repository)
+
+    assert url == "http://127.0.0.1:43001"
+    assert [item.args for item in run.call_args_list] == [
+        (repository, "daemon", "status"),
+        (repository, "daemon", "restart"),
+    ]
+    assert probe.call_count == 3

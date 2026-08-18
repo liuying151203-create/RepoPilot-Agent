@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 from collections import deque
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -92,15 +93,41 @@ _IMPORT_RE = re.compile(
     re.MULTILINE,
 )
 
+BuildProgressCallback = Callable[[Capability, int, str], None]
+BuildCancellationCheck = Callable[[], bool]
+SourcebotAPIKeyProvider = Callable[[], str | None]
+
+_default_sourcebot_api_key_provider: SourcebotAPIKeyProvider | None = None
+
+
+def configure_sourcebot_api_key_provider(
+    provider: SourcebotAPIKeyProvider | None,
+) -> None:
+    global _default_sourcebot_api_key_provider
+    _default_sourcebot_api_key_provider = provider
+
+
+class IndexBuildCancelled(RuntimeError):
+    """Raised when an index build is cancelled between provider stages."""
+
 
 class RepositoryIntelligenceService:
-    def __init__(self, storage_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        storage_dir: Path | None = None,
+        sourcebot_api_key_provider: Callable[[], str | None] | None = None,
+    ) -> None:
         configured = os.getenv("OH_REPOSITORY_INTELLIGENCE_DIR")
         self.storage_dir = Path(
             configured or storage_dir or Path.cwd() / "storage" / "project_index"
         ).resolve()
         self.storage_dir.mkdir(parents=True, exist_ok=True)
-        self.sourcebot = SourcebotAdapter(self.storage_dir)
+        self.sourcebot = SourcebotAdapter(
+            self.storage_dir,
+            api_key_provider=(
+                sourcebot_api_key_provider or _default_sourcebot_api_key_provider
+            ),
+        )
         self.potpie = PotpieAdapter(self.storage_dir)
 
     def _repository(self, value: str) -> Path:
@@ -276,7 +303,13 @@ class RepositoryIntelligenceService:
             capabilities=capabilities,
         )
 
-    def build_index(self, request: BuildIndexRequest) -> RepositoryIndexStatus:
+    def build_index(
+        self,
+        request: BuildIndexRequest,
+        *,
+        progress_callback: BuildProgressCallback | None = None,
+        cancellation_check: BuildCancellationCheck | None = None,
+    ) -> RepositoryIndexStatus:
         repository = self._repository(request.repository_path)
         level = request.index_level or self._level(repository)
         if request.index_level is None:
@@ -286,6 +319,14 @@ class RepositoryIntelligenceService:
                 level = "code_search"
             else:
                 level = "repository_map"
+
+        def report(stage: Capability, progress: int, message: str) -> None:
+            if cancellation_check is not None and cancellation_check():
+                raise IndexBuildCancelled("Repository index build was cancelled")
+            if progress_callback is not None:
+                progress_callback(stage, progress, message)
+
+        report("repository_map", 5, "Scanning repository source files")
         files: list[str] = []
         symbols: list[dict[str, Any]] = []
         dependencies: list[dict[str, Any]] = []
@@ -315,6 +356,7 @@ class RepositoryIntelligenceService:
             "dependencies": dependencies,
         }
         self._save(repository, local_payload)
+        report("repository_map", 55, "Repository map built")
         providers: list[ProviderStatus] = [
             ProviderStatus(
                 name="local",
@@ -330,11 +372,15 @@ class RepositoryIntelligenceService:
         ]
         capabilities = _LEVEL_CAPABILITIES[level]
         if "code_search" in capabilities:
+            report("code_search", 60, "Preparing enhanced code search index")
             providers.append(self.sourcebot.build_repository(repository))
+            report("code_search", 78, "Enhanced code search request completed")
         else:
             providers.append(self.sourcebot.status(repository.name))
         if "context_graph" in capabilities:
+            report("context_graph", 82, "Preparing repository context graph")
             providers.append(self.potpie.ensure_repository(repository, local_payload))
+            report("context_graph", 96, "Repository context graph built")
         else:
             providers.append(self.potpie.status(repository))
         state = self._load_state(repository)
@@ -343,6 +389,7 @@ class RepositoryIntelligenceService:
             provider.name: provider.repository_state for provider in providers
         }
         self._save_state(repository, state)
+        report(capabilities[-1], 100, "Repository intelligence index completed")
         return RepositoryIndexStatus(
             repository_path=str(repository),
             repository_name=repository.name,

@@ -58,6 +58,7 @@ from openhands.agent_server.openai.router import (
 from openhands.agent_server.plugins_router import plugins_router
 from openhands.agent_server.profiles_router import profiles_router
 from openhands.agent_server.repository_intelligence.router import (
+    configure_repository_intelligence_credentials,
     repository_intelligence_router,
 )
 from openhands.agent_server.server_details_router import (
@@ -695,6 +696,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         config = get_default_config()
     app = _create_fastapi_instance(config)
     app.state.config = config
+    configure_repository_intelligence_credentials(lambda: app.state.config)
 
     _add_api_routes(app)
     _setup_static_files(app, config)

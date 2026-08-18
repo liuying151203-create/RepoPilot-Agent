@@ -2,6 +2,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
 from openhands.agent_server.api import create_app
 from openhands.agent_server.config import Config
@@ -313,3 +314,82 @@ def test_repository_intelligence_rest_flow(tmp_path: Path) -> None:
         )
         assert context.status_code == 200
         assert "inventory.py" in context.json()["relevant_files"]
+
+
+def test_code_search_credential_uses_encrypted_secret_store(
+    tmp_path: Path, monkeypatch
+) -> None:
+    values: dict[str, str] = {}
+    store = Mock()
+    store.get_secret.side_effect = lambda name: values.get(name)
+    store.set_secret.side_effect = (
+        lambda name, value, description=None: values.__setitem__(name, value)
+    )
+    store.delete_secret.side_effect = lambda name: values.pop(name, None) is not None
+    monkeypatch.setattr(
+        "openhands.agent_server.repository_intelligence.router.get_secrets_store",
+        lambda config: store,
+    )
+    app = create_app(
+        Config(
+            static_files_path=None,
+            session_api_keys=[],
+            secret_key=SecretStr("test-encryption-key"),
+        )
+    )
+
+    with TestClient(app) as client:
+        initial = client.get("/api/repository-intelligence/credentials")
+        assert initial.json() == {
+            "code_search_configured": False,
+            "code_search_source": "none",
+            "secure_storage_available": True,
+            "secure_storage_detail": None,
+        }
+
+        saved = client.put(
+            "/api/repository-intelligence/credentials/code-search",
+            json={"api_key": "sourcebot-secret"},
+        )
+        assert saved.status_code == 200
+        assert saved.json()["code_search_source"] == "secure_store"
+        assert "sourcebot-secret" not in saved.text
+        agent_service = RepositoryIntelligenceService(tmp_path / "agent-indexes")
+        assert agent_service.sourcebot._headers()["X-Sourcebot-Api-Key"] == (
+            "sourcebot-secret"
+        )
+
+        repository = _sample_repository(tmp_path)
+        client.get(
+            "/api/repository-intelligence/status",
+            params={"repository_path": str(repository)},
+        )
+        service = app.state.repository_intelligence_service
+        assert service.sourcebot._headers()["X-Sourcebot-Api-Key"] == (
+            "sourcebot-secret"
+        )
+
+        cleared = client.delete("/api/repository-intelligence/credentials/code-search")
+        assert cleared.status_code == 200
+        assert cleared.json()["code_search_source"] == "none"
+
+
+def test_code_search_credential_requires_encryption() -> None:
+    app = create_app(
+        Config(static_files_path=None, session_api_keys=[], secret_key=None)
+    )
+
+    with TestClient(app) as client:
+        status = client.get("/api/repository-intelligence/credentials")
+        response = client.put(
+            "/api/repository-intelligence/credentials/code-search",
+            json={"api_key": "sourcebot-secret"},
+        )
+
+    assert status.json()["secure_storage_detail"] == (
+        "Secure credential storage requires OH_SECRET_KEY"
+    )
+    assert response.status_code == 409
+    assert response.json()["detail"] == (
+        "Secure credential storage requires OH_SECRET_KEY"
+    )

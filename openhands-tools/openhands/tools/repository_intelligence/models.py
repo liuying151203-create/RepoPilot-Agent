@@ -16,6 +16,10 @@ ProviderServiceState = Literal["unavailable", "ready"]
 ProviderRepositoryState = Literal[
     "not_built", "preparing", "indexing", "indexed", "error"
 ]
+IndexTaskState = Literal[
+    "queued", "running", "succeeded", "failed", "cancelling", "cancelled"
+]
+IndexTaskLogLevel = Literal["info", "warning", "error"]
 
 
 class ProviderStatus(BaseModel):
@@ -32,6 +36,8 @@ class ProviderStatus(BaseModel):
     supports_visualization: bool = False
     indexed_at: datetime | None = None
     item_count: int = 0
+    credential_configured: bool = False
+    requires_credential: bool = False
 
 
 class CodeSymbol(BaseModel):
@@ -80,6 +86,31 @@ class BuildIndexRequest(BaseModel):
     providers: list[IntelligenceProvider] = Field(
         default_factory=lambda: ["local", "sourcebot", "potpie"]
     )
+
+
+class IndexTaskLog(BaseModel):
+    timestamp: datetime
+    level: IndexTaskLogLevel = "info"
+    stage: Capability | None = None
+    progress: int = Field(default=0, ge=0, le=100)
+    message: str
+
+
+class RepositoryIndexTask(BaseModel):
+    id: str
+    repository_path: str
+    index_level: IntelligenceLevel
+    state: IndexTaskState = "queued"
+    progress: int = Field(default=0, ge=0, le=100)
+    stage: Capability | None = None
+    attempt: int = Field(default=1, ge=1)
+    max_attempts: int = Field(default=3, ge=1)
+    created_at: datetime
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    error: str | None = None
+    logs: list[IndexTaskLog] = Field(default_factory=list)
+    result: RepositoryIndexStatus | None = None
 
 
 class RepositoryIntelligenceLevelRequest(BaseModel):

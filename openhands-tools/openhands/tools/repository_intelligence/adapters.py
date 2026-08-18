@@ -6,6 +6,7 @@ import os
 import shlex
 import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -59,10 +60,14 @@ _SNAPSHOT_IGNORED_PARTS = {
 
 
 class SourcebotAdapter:
-    def __init__(self, storage_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        storage_dir: Path | None = None,
+        api_key_provider: Callable[[], str | None] | None = None,
+    ) -> None:
         self.base_url = os.getenv("OH_SOURCEBOT_URL", "").rstrip("/")
         self.worker_url = os.getenv("OH_SOURCEBOT_WORKER_URL", "").rstrip("/")
-        self.api_key = os.getenv("OH_SOURCEBOT_API_KEY", "")
+        self._api_key_provider = api_key_provider
         self.timeout = float(os.getenv("OH_SOURCEBOT_TIMEOUT", "15"))
         root = (storage_dir or Path.cwd() / "storage" / "project_index").resolve()
         self.snapshot_root = root / "sourcebot" / "repositories"
@@ -78,13 +83,22 @@ class SourcebotAdapter:
     def configured(self) -> bool:
         return bool(self.base_url)
 
+    def _api_key(self) -> str:
+        environment_key = os.getenv("OH_SOURCEBOT_API_KEY", "").strip()
+        if environment_key:
+            return environment_key
+        if self._api_key_provider is None:
+            return ""
+        return (self._api_key_provider() or "").strip()
+
     def _headers(self) -> dict[str, str]:
         headers = {
             "Content-Type": "application/json",
             "X-Sourcebot-Client-Source": "repopilot-harness",
         }
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
+        api_key = self._api_key()
+        if api_key:
+            headers["X-Sourcebot-Api-Key"] = api_key
         return headers
 
     def status(
@@ -94,6 +108,7 @@ class SourcebotAdapter:
             "name": "sourcebot",
             "capability": "code_search",
             "selected": selected,
+            "credential_configured": bool(self._api_key()),
         }
         if not self.configured:
             return ProviderStatus(
@@ -127,6 +142,28 @@ class SourcebotAdapter:
                 repository_state=repository_state,
                 indexed_at=indexed_at,
                 detail=detail,
+            )
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in {401, 403}:
+                return ProviderStatus(
+                    **base,
+                    configured=True,
+                    service_state="ready",
+                    repository_state="error" if selected else "not_built",
+                    requires_credential=True,
+                    detail=(
+                        "code search authentication required; configure a "
+                        "code search credential"
+                    ),
+                )
+            return ProviderStatus(
+                **base,
+                configured=True,
+                repository_state="error" if selected else "not_built",
+                detail=(
+                    "enhanced search unavailable: upstream returned "
+                    f"HTTP {exc.response.status_code}"
+                ),
             )
         except Exception as exc:
             return ProviderStatus(
@@ -407,7 +444,65 @@ class PotpieAdapter:
         self.timeout = float(os.getenv("OH_POTPIE_TIMEOUT", "45"))
         root = (storage_dir or Path.cwd() / "storage" / "project_index").resolve()
         self.baseline_root = root / "potpie"
-        self.daemon_url = os.getenv("OH_POTPIE_URL", "").rstrip("/")
+        self.configured_daemon_url = os.getenv("OH_POTPIE_URL", "").rstrip("/")
+        self._discovered_daemon_url = ""
+
+    def _command_available(self) -> bool:
+        command = shlex.split(self.command)
+        return bool(command and shutil.which(command[0]))
+
+    @staticmethod
+    def _validate_daemon_url(value: str) -> str:
+        url = value.rstrip("/")
+        parsed = urlparse(url)
+        if parsed.scheme != "http" or parsed.hostname not in {
+            "127.0.0.1",
+            "localhost",
+            "::1",
+        }:
+            raise RuntimeError("context graph daemon must use a loopback HTTP URL")
+        if parsed.port is None:
+            raise RuntimeError("context graph daemon URL is missing a port")
+        return url
+
+    def _daemon_base_url(self) -> str:
+        value = self.configured_daemon_url or self._discovered_daemon_url
+        return self._validate_daemon_url(value) if value else ""
+
+    def _probe_daemon(self, url: str) -> None:
+        response = httpx.get(f"{url}/health", timeout=min(self.timeout, 5.0))
+        response.raise_for_status()
+        payload = response.json()
+        if payload.get("ok") is False:
+            raise RuntimeError("context graph daemon health check failed")
+
+    def _ensure_daemon(self, repository: Path) -> str:
+        if self.configured_daemon_url:
+            configured = self._validate_daemon_url(self.configured_daemon_url)
+            self._probe_daemon(configured)
+            return configured
+        if self._discovered_daemon_url:
+            try:
+                self._probe_daemon(self._discovered_daemon_url)
+                return self._discovered_daemon_url
+            except Exception:
+                self._discovered_daemon_url = ""
+
+        status = self._run(repository, "daemon", "status")
+        if status.get("up") and status.get("url"):
+            discovered = self._validate_daemon_url(str(status["url"]))
+            try:
+                self._probe_daemon(discovered)
+            except Exception:
+                restarted = self._run(repository, "daemon", "restart")
+                discovered = self._validate_daemon_url(str(restarted.get("url") or ""))
+                self._probe_daemon(discovered)
+        else:
+            started = self._run(repository, "daemon", "start")
+            discovered = self._validate_daemon_url(str(started.get("url") or ""))
+            self._probe_daemon(discovered)
+        self._discovered_daemon_url = discovered
+        return discovered
 
     def _baseline_path(self, repository: Path) -> Path:
         key = hashlib.sha256(str(repository.resolve()).encode()).hexdigest()[:20]
@@ -483,12 +578,39 @@ class PotpieAdapter:
         )
 
     def status(self, repository: Path, *, selected: bool = False) -> ProviderStatus:
+        if not self._command_available():
+            return ProviderStatus(
+                name="potpie",
+                capability="context_graph",
+                selected=selected,
+                detail="context graph service is not installed",
+            )
         try:
+            if not self.configured_daemon_url:
+                daemon = self._run(repository, "daemon", "status")
+                if not daemon.get("up"):
+                    return ProviderStatus(
+                        name="potpie",
+                        configured=True,
+                        available=True,
+                        service_state="ready",
+                        repository_state="not_built",
+                        capability="context_graph",
+                        selected=selected,
+                        detail=(
+                            "context graph installed; daemon will start when "
+                            "the intelligence index is built"
+                        ),
+                    )
+                if daemon.get("url"):
+                    self._discovered_daemon_url = self._validate_daemon_url(
+                        str(daemon["url"])
+                    )
             payload = self._run(repository, "pot", "info")
             return self._status_from_info(
                 payload,
                 selected=selected,
-                supports_visualization=bool(self.daemon_url),
+                supports_visualization=bool(self._daemon_base_url()),
             )
         except FileNotFoundError:
             return ProviderStatus(
@@ -511,6 +633,7 @@ class PotpieAdapter:
         self, repository: Path, local_index: dict[str, Any] | None = None
     ) -> ProviderStatus:
         try:
+            self._ensure_daemon(repository)
             payload = self._run(repository, "pot", "info")
             if not self._repository_is_linked(payload):
                 name = f"repopilot-{repository.name.lower().replace('_', '-')}"
@@ -524,14 +647,14 @@ class PotpieAdapter:
                         repository_state="indexed",
                         capability="context_graph",
                         selected=True,
-                        supports_visualization=bool(self.daemon_url),
+                        supports_visualization=True,
                         detail=f"repository registered in {name}",
                     )
                 payload = self._run(repository, "pot", "info")
             status = self._status_from_info(
                 payload,
                 selected=True,
-                supports_visualization=bool(self.daemon_url),
+                supports_visualization=True,
             )
             if local_index is not None:
                 pot = self._effective_pot(payload) or payload.get("active_pot") or {}
@@ -670,6 +793,7 @@ class PotpieAdapter:
     def resolve(
         self, repository: Path, task: str
     ) -> tuple[list[CodeMatch], list[DependencyEdge]]:
+        self._ensure_daemon(repository)
         payload = self._run(repository, "resolve", task, "--mode", "balanced")
         matches: list[CodeMatch] = []
         edges: list[DependencyEdge] = []
@@ -700,8 +824,7 @@ class PotpieAdapter:
     def graph(
         self, repository: Path, *, node_id: str | None = None, limit: int = 200
     ) -> IntelligenceGraphResponse:
-        if not self.daemon_url:
-            return IntelligenceGraphResponse()
+        daemon_url = self._ensure_daemon(repository)
         info = self._run(repository, "pot", "info")
         pot = self._effective_pot(info) or info.get("active_pot") or {}
         endpoint = "/ui/api/neighborhood" if node_id else "/ui/api/graph"
@@ -712,7 +835,7 @@ class PotpieAdapter:
             params["key"] = node_id
             params["depth"] = 1
         response = httpx.get(
-            f"{self.daemon_url}{endpoint}", params=params, timeout=self.timeout
+            f"{daemon_url}{endpoint}", params=params, timeout=self.timeout
         )
         response.raise_for_status()
         payload = response.json()
