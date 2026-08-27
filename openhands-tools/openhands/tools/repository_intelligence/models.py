@@ -40,6 +40,16 @@ class ProviderStatus(BaseModel):
     requires_credential: bool = False
 
 
+class RepositoryIdentity(BaseModel):
+    """Stable repository identity plus the concrete agent workspace identity."""
+
+    repository_id: str
+    workspace_id: str
+    common_dir: str
+    canonical_remote: str | None = None
+    revision: str | None = None
+
+
 class CodeSymbol(BaseModel):
     name: str
     kind: str

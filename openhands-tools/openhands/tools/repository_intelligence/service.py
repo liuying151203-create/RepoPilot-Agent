@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import ast
-import hashlib
 import json
 import os
 import re
 import shutil
-import subprocess
 from collections import deque
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -16,6 +14,11 @@ from typing import Any
 from openhands.tools.repository_intelligence.adapters import (
     PotpieAdapter,
     SourcebotAdapter,
+)
+from openhands.tools.repository_intelligence.identity import (
+    repository_common_dir,
+    repository_id,
+    resolve_repository_identity,
 )
 from openhands.tools.repository_intelligence.models import (
     BuildIndexRequest,
@@ -32,6 +35,7 @@ from openhands.tools.repository_intelligence.models import (
     ProviderStatus,
     RepositoryContextRequest,
     RepositoryContextResponse,
+    RepositoryIdentity,
     RepositoryIndexStatus,
     RepositoryIntelligenceLevelRequest,
     RepositoryIntelligenceToggleRequest,
@@ -137,33 +141,14 @@ class RepositoryIntelligenceService:
         return repository
 
     def _index_path(self, repository: Path) -> Path:
-        identity = self._repository_identity(repository)
-        key = hashlib.sha256(identity.encode()).hexdigest()[:20]
-        return self.storage_dir / key / "index.json"
+        return self.storage_dir / repository_id(repository) / "index.json"
 
     @staticmethod
     def _repository_identity(repository: Path) -> str:
-        try:
-            result = subprocess.run(
-                [
-                    "git",
-                    "-C",
-                    str(repository),
-                    "rev-parse",
-                    "--path-format=absolute",
-                    "--git-common-dir",
-                ],
-                capture_output=True,
-                text=True,
-                timeout=3,
-                check=False,
-            )
-            if result.returncode == 0 and result.stdout.strip():
-                identity = str(Path(result.stdout.strip()).resolve())
-                return os.path.normcase(identity)
-        except (OSError, subprocess.SubprocessError):
-            pass
-        return os.path.normcase(str(repository))
+        return repository_common_dir(repository)
+
+    def identity(self, repository_path: str) -> RepositoryIdentity:
+        return resolve_repository_identity(self._repository(repository_path))
 
     def _state_path(self, repository: Path) -> Path:
         return self._index_path(repository).with_name("state.json")

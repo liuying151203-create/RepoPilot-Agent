@@ -9,6 +9,9 @@ from openhands.tools.repository_intelligence.adapters import (
     PotpieAdapter,
     SourcebotAdapter,
 )
+from openhands.tools.repository_intelligence.identity import (
+    resolve_repository_identity,
+)
 
 
 def test_sourcebot_status_uses_public_health_endpoint(monkeypatch) -> None:
@@ -144,12 +147,13 @@ def test_potpie_registers_repository_when_active_pot_is_unrelated(
     status = adapter.ensure_repository(repository)
 
     assert status.available
+    repository_id = resolve_repository_identity(repository).repository_id
     assert calls == [
         ("pot", "info"),
         (
             "pot",
             "create",
-            "repopilot-inventory-service",
+            f"repopilot-inventory-service-{repository_id[:8]}",
             "--repo",
             ".",
             "--use",

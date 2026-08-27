@@ -13,6 +13,9 @@ from urllib.parse import urlparse
 
 import httpx
 
+from openhands.tools.repository_intelligence.identity import (
+    repository_id,
+)
 from openhands.tools.repository_intelligence.models import (
     CodeMatch,
     DependencyEdge,
@@ -329,7 +332,7 @@ class SourcebotAdapter:
 
     @staticmethod
     def _snapshot_key(repository: Path) -> str:
-        return hashlib.sha256(str(repository.resolve()).encode()).hexdigest()[:20]
+        return repository_id(repository)
 
     def clear_repository(self, repository: Path) -> None:
         key = self._snapshot_key(repository)
@@ -505,7 +508,7 @@ class PotpieAdapter:
         return discovered
 
     def _baseline_path(self, repository: Path) -> Path:
-        key = hashlib.sha256(str(repository.resolve()).encode()).hexdigest()[:20]
+        key = repository_id(repository)
         return self.baseline_root / f"{key}.json"
 
     def clear_repository(self, repository: Path) -> None:
@@ -636,7 +639,9 @@ class PotpieAdapter:
             self._ensure_daemon(repository)
             payload = self._run(repository, "pot", "info")
             if not self._repository_is_linked(payload):
-                name = f"repopilot-{repository.name.lower().replace('_', '-')}"
+                slug = repository.name.lower().replace("_", "-")[:32]
+                identity = repository_id(repository)
+                name = f"repopilot-{slug}-{identity[:8]}"
                 self._run(repository, "pot", "create", name, "--repo", ".", "--use")
                 if local_index is None:
                     return ProviderStatus(
@@ -680,9 +685,9 @@ class PotpieAdapter:
     ) -> int:
         if not pot_id:
             raise RuntimeError("repository graph identifier is unavailable")
-        slug = repository.name.lower().replace("_", "-")
-        repository_key = f"repo:{slug}"
-        service_key = f"service:{slug}"
+        identity = repository_id(repository)
+        repository_key = f"repo:{identity}"
+        service_key = f"service:{identity}"
         operations = [
             {
                 "op": "upsert_entity",

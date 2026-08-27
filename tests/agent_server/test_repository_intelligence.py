@@ -171,7 +171,7 @@ def test_git_worktrees_share_the_same_project_index(
     common_git_dir = tmp_path / "source" / ".git"
     run = Mock(return_value=Mock(returncode=0, stdout=str(common_git_dir)))
     monkeypatch.setattr(
-        "openhands.tools.repository_intelligence.service.subprocess.run", run
+        "openhands.tools.repository_intelligence.identity.subprocess.run", run
     )
 
     assert service._index_path(first) == service._index_path(second)
